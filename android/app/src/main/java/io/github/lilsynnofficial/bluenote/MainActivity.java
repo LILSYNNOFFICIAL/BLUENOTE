@@ -46,6 +46,10 @@ public class MainActivity extends Activity {
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> filePathCallback;
+    private static final int WEBVIEW_PERMISSION_REQUEST_CODE = 1002;
+    private PermissionRequest pendingWebViewPermissionRequest;
+    private String[] pendingAndroidPermissions;
+    private String[] pendingWebViewResources;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -104,39 +108,28 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request.getUrl();
-                String scheme = uri.getScheme();
-                if (isTrustedAppOrigin(uri)) {
-                    return false;
-                }
-                // Never navigate the packaged app WebView to arbitrary remote content.
-                // External destinations are opened by the user's browser instead.
-                openExternalUrl(uri);
-                return true;
+                return handleNavigation(request.getUrl());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                // The legacy callback is required for WebView versions before API 24.
+                return handleNavigation(Uri.parse(url));
             }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                if (!isTrustedAppOrigin(request.getOrigin())) {
-                    request.deny();
-                    return;
-                }
+                runOnUiThread(() -> handleWebViewPermissionRequest(request));
+            }
 
-                // Grant only the capture capabilities BlueNote actually uses.
-                java.util.ArrayList<String> allowedResources = new java.util.ArrayList<>();
-                for (String resource : request.getResources()) {
-                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                            || PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-                        allowedResources.add(resource);
-                    }
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebViewPermissionRequest == request) {
+                    clearPendingWebViewPermissionRequest();
                 }
-                if (allowedResources.isEmpty()) {
-                    request.deny();
-                    return;
-                }
-                runOnUiThread(() -> request.grant(allowedResources.toArray(new String[0])));
             }
 
             @Override
@@ -182,6 +175,71 @@ public class MainActivity extends Activity {
         } else {
             webView.restoreState(savedInstanceState);
         }
+    }
+
+    private boolean handleNavigation(Uri uri) {
+        if (isTrustedAppOrigin(uri)) return false;
+        // Never navigate the privileged app WebView to arbitrary remote content.
+        // External destinations are opened by the user's browser instead.
+        openExternalUrl(uri);
+        return true;
+    }
+
+    private void handleWebViewPermissionRequest(PermissionRequest request) {
+        if (request == null || !isTrustedAppOrigin(request.getOrigin())) {
+            if (request != null) request.deny();
+            return;
+        }
+
+        java.util.ArrayList<String> resources = new java.util.ArrayList<>();
+        java.util.ArrayList<String> androidPermissions = new java.util.ArrayList<>();
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                resources.add(resource);
+                if (!androidPermissions.contains(android.Manifest.permission.RECORD_AUDIO)) {
+                    androidPermissions.add(android.Manifest.permission.RECORD_AUDIO);
+                }
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                resources.add(resource);
+                if (!androidPermissions.contains(android.Manifest.permission.CAMERA)) {
+                    androidPermissions.add(android.Manifest.permission.CAMERA);
+                }
+            }
+        }
+        if (resources.isEmpty()) {
+            request.deny();
+            return;
+        }
+
+        if (pendingWebViewPermissionRequest != null) {
+            pendingWebViewPermissionRequest.deny();
+            clearPendingWebViewPermissionRequest();
+        }
+
+        java.util.ArrayList<String> missingPermissions = new java.util.ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            for (String permission : androidPermissions) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    missingPermissions.add(permission);
+                }
+            }
+        }
+
+        if (missingPermissions.isEmpty()) {
+            request.grant(resources.toArray(new String[0]));
+            return;
+        }
+
+        pendingWebViewPermissionRequest = request;
+        pendingAndroidPermissions = missingPermissions.toArray(new String[0]);
+        pendingWebViewResources = resources.toArray(new String[0]);
+        requestPermissions(pendingAndroidPermissions, WEBVIEW_PERMISSION_REQUEST_CODE);
+    }
+
+    private void clearPendingWebViewPermissionRequest() {
+        pendingWebViewPermissionRequest = null;
+        pendingAndroidPermissions = null;
+        pendingWebViewResources = null;
     }
 
     private boolean isTrustedAppOrigin(Uri uri) {
@@ -293,8 +351,35 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pendingWebViewPermissionRequest != null) {
+            pendingWebViewPermissionRequest.deny();
+            clearPendingWebViewPermissionRequest();
+        }
         updateExecutor.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != WEBVIEW_PERMISSION_REQUEST_CODE) return;
+
+        PermissionRequest request = pendingWebViewPermissionRequest;
+        String[] resources = pendingWebViewResources;
+        boolean granted = request != null && resources != null
+                && grantResults.length == permissions.length && grantResults.length > 0;
+        if (granted) {
+            for (int result : grantResults) {
+                if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    granted = false;
+                    break;
+                }
+            }
+        }
+        clearPendingWebViewPermissionRequest();
+        if (request == null) return;
+        if (granted) request.grant(resources);
+        else request.deny();
     }
 
     @Override
