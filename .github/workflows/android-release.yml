@@ -43,8 +43,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)"/\\1/p' android/app/build.gradle | head -n 1)"
-          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode ([0-9]+)/\\1/p' android/app/build.gradle | head -n 1)"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)"/\1/p' android/app/build.gradle | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode ([0-9]+)/\1/p' android/app/build.gradle | head -n 1)"
           test -n "$VERSION_NAME"
           test -n "$VERSION_CODE"
           [[ "$RELEASE_TAG" == "v$VERSION_NAME" ]]
