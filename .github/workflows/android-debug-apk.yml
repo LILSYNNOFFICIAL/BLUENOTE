@@ -85,14 +85,14 @@ jobs:
           set -euo pipefail
           APK=android/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
           test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -F "package: name='io.github.lilsynnofficial.bluenote.debug' versionCode='7' versionName='1.0.8'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -F "package: name='io.github.lilsynnofficial.bluenote.debug' versionCode='8' versionName='1.0.9'"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           sha256sum "$APK"
 
       - name: Upload installable F-Droid debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: bluenote-1.0.8-fdroid-compatible-debug
+          name: bluenote-1.0.9-fdroid-compatible-debug
           path: android/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
           if-no-files-found: error
           retention-days: 14

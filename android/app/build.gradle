@@ -8,8 +8,8 @@ android {
         applicationId "io.github.lilsynnofficial.bluenote"
         minSdk rootProject.ext.minSdkVersion
         targetSdk rootProject.ext.targetSdkVersion
-        versionCode 7
-        versionName "1.0.8"
+        versionCode 8
+        versionName "1.0.9"
         vectorDrawables.useSupportLibrary = true
     }
 

@@ -1,0 +1,5 @@
+BlueNote 1.0.9:
+- Android WebView serves the bundled app through WebViewAssetLoader over HTTPS
+- Fixes F-Droid startup failure caused by module assets loaded from a file:// origin
+- Keeps the F-Droid flavor local-only and Firebase-free
+- Version code 8 preserves monotonic Android update ordering
