@@ -91,6 +91,12 @@ jobs:
       - name: Install locked JavaScript dependencies
         run: npm ci --legacy-peer-deps --no-fund --no-audit
 
+      - name: Remove non-F-Droid JavaScript packages
+        run: |
+          rm -rf node_modules/firebase node_modules/@google/genai
+          test ! -e node_modules/firebase
+          test ! -e node_modules/@google/genai
+
       - name: Build and sync source-built F-Droid OCR assets
         run: npm run android:sync:fdroid
 
