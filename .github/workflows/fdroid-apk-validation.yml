@@ -52,11 +52,13 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git emscripten cmake make build-essential \
-            autoconf automake libtool libtool-bin pkg-config sdkmanager
+            autoconf automake libtool libtool-bin pkg-config sdkmanager \
+            nodejs=20.19.2+dfsg-1+deb13u3 npm=9.2.0~ds1-3
 
       - name: Match F-Droid Node and npm versions
         run: |
-          npm install --global npm@9.2.0
+          echo "/usr/bin" >> "$GITHUB_PATH"
+          export PATH="/usr/bin:$PATH"
           test "$(node --version)" = "v20.19.2"
           test "$(npm --version)" = "9.2.0"
 
