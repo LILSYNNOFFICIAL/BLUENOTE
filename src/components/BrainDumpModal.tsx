@@ -67,6 +67,8 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
     ocrText: string;
     summary: string;
     dataUrl?: string;
+    mimeType?: string;
+    sizeBytes?: number;
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
