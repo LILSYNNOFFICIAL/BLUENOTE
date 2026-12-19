@@ -6,6 +6,7 @@ CORE_DIR="$ROOT_DIR/third_party/tesseract.js-core"
 VAR_FILE="$CORE_DIR/build-scripts/var.sh"
 LIBTIFF_SCRIPT="$CORE_DIR/build-scripts/build-libtiff.sh"
 GIFLIB_SCRIPT="$CORE_DIR/build-scripts/build-giflib.sh"
+TESSERACT_SCRIPT="$CORE_DIR/build-scripts/build-tesseract.sh"
 TOOLCHAIN_FILE="/usr/share/emscripten/cmake/Modules/Platform/Emscripten.cmake"
 EXPECTED_CORE_COMMIT="acffef2b66eb44a31df297e11d905f4b39001068"
 
@@ -21,6 +22,7 @@ test -f "$TOOLCHAIN_FILE"
 test -f "$VAR_FILE"
 test -f "$LIBTIFF_SCRIPT"
 test -f "$GIFLIB_SCRIPT"
+test -f "$TESSERACT_SCRIPT"
 
 if [ -n "$(git -C "$CORE_DIR" status --porcelain)" ]; then
   echo "Tesseract.js-core worktree is not clean; refusing to overwrite local changes." >&2
@@ -37,6 +39,15 @@ fi
 sed -i 's/^BUILD_WASM_RELAXED_SIMD=1$/BUILD_WASM_RELAXED_SIMD=0/' "$VAR_FILE"
 sed -i 's|TOOLCHAIN_FILE=\$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake|TOOLCHAIN_FILE=/usr/share/emscripten/cmake/Modules/Platform/Emscripten.cmake|' "$VAR_FILE"
 sed -i '/closure 1/d' "$VAR_FILE"
+# The pinned Tesseract fork uses a pre-3.5 cmake_minimum_required() declaration.
+# Newer CMake releases reject that compatibility mode unless the policy floor is explicit.
+if ! grep -q -- '-DCMAKE_POLICY_VERSION_MINIMUM=3.5' "$TESSERACT_SCRIPT"; then
+  sed -i '/^CM_FLAGS=(/a\\  -DCMAKE_POLICY_VERSION_MINIMUM=3.5' "$TESSERACT_SCRIPT"
+fi
+grep -q -- '-DCMAKE_POLICY_VERSION_MINIMUM=3.5' "$TESSERACT_SCRIPT" || {
+  echo "Failed to set the minimum CMake policy version for the pinned Tesseract build." >&2
+  exit 1
+}
 # Use bounded parallelism instead of forcing the large WebAssembly build to one job.
 # GitHub-hosted runners have limited memory, so cap concurrency to four workers.
 BUILD_PROCS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
