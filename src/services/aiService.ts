@@ -628,9 +628,10 @@ export async function performOCRAndExtract(
 
   // Keyless local OCR fallback: Tesseract.js runs in the browser with no API key.
   if (imageDataUrl && imageDataUrl.includes('base64,')) {
+    let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | undefined;
     try {
       const { createWorker } = await import('tesseract.js');
-      const worker = await createWorker('eng', 1, {
+      worker = await createWorker('eng', 1, {
         workerPath: './tesseract/worker.min.js',
         corePath: './tesseract/core',
         langPath: './tesseract/lang',
@@ -638,7 +639,6 @@ export async function performOCRAndExtract(
         workerBlobURL: false,
       });
       const result = await worker.recognize(imageDataUrl);
-      await worker.terminate();
       const extractedText = String(result?.data?.text || '').trim();
       if (extractedText) {
         const items = await processBrainDumpInput(extractedText, workspace);
@@ -656,7 +656,9 @@ export async function performOCRAndExtract(
         };
       }
     } catch {
-      // Continue to the existing text-hint/local parser fallback.
+      // Continue to server OCR; never treat a user hint as extracted image text.
+    } finally {
+      if (worker) await worker.terminate().catch(() => undefined);
     }
   }
 
@@ -695,28 +697,21 @@ export async function performOCRAndExtract(
     }
   }
 
+  if (imageDataUrl) {
+    throw new Error('BlueNote could not extract readable text from this image. Try a sharper, brighter photo with the text in focus.');
+  }
+
   if (customTextHint.trim()) {
     const items = await processBrainDumpInput(customTextHint, workspace);
     return {
       ocrText: customTextHint,
-      summary: `Extracted ${items.length} actionable items from scanned input.`,
+      summary: `Extracted ${items.length} actionable items from text input.`,
       documentCategory: 'Handwritten Note',
       extractedItems: items,
     };
   }
 
-  const ocrText = customTextHint.trim() || `Scanned Document: ${filename}`;
-  const extractedItems = await processBrainDumpInput(ocrText, workspace);
-  return {
-    ocrText,
-    summary: `Scanned "${filename}" and extracted ${extractedItems.length} item(s).`,
-    documentCategory: lowerName.includes('card')
-      ? 'Business Card'
-      : lowerName.includes('receipt') || lowerName.includes('invoice')
-      ? 'Receipt'
-      : 'Document',
-    extractedItems,
-  };
+  throw new Error(`No image or text was provided for OCR of "${filename}".`);
 }
 
 export async function askBlueNoteAI(
