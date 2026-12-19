@@ -2252,7 +2252,7 @@ export async function generateOrEditImage(params: {
   };
 }
 
-// 3. Audio Transcription (Server Gemini 3 Flash + Client Gemini Key + Web Speech Fallback)
+// 3. Audio Transcription (server Gemini endpoint; explicit errors, no placeholder transcript)
 export async function transcribeAudioWithGemini(
   input: { base64Audio: string; mimeType: string } | string,
   optionalMimeType?: string
@@ -2263,36 +2263,20 @@ export async function transcribeAudioWithGemini(
       ? optionalMimeType || 'audio/webm'
       : input.mimeType || 'audio/webm';
 
-  if (base64Audio) {
-    try {
-      const resp = await fetch('/api/ai/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          base64Audio,
-          mimeType,
-        }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.transcript) {
-          const resObj: any = new String(data.transcript);
-          resObj.transcript = data.transcript;
-          resObj.model = data.model || 'gemini-3-flash-preview';
-          return resObj;
-        }
-      }
-    } catch {
-      // Fallback if server endpoint is unreachable
-    }
+  if (!base64Audio) throw new Error('No audio was recorded. Please record a voice note and try again.');
+  let response: Response;
+  try {
+    response = await fetch('/api/ai/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base64Audio, mimeType }) });
+  } catch {
+    throw new Error('BlueNote could not reach the transcription service. Check your connection and try again.');
   }
-
-  await new Promise((r) => setTimeout(r, 350));
-  const fallbackText =
-    'Voice note recorded — edit or expand your transcript right here before saving to Smart Notes or Brain Dump.';
-  const result: any = new String(fallbackText);
-  result.transcript = fallbackText;
-  result.model = 'gemini-3-flash-preview';
+  if (!response.ok) throw new Error(`Transcription failed (HTTP ${response.status}). Please try again.`);
+  const data = await response.json();
+  const transcript = String(data?.transcript || '').trim();
+  if (!transcript) throw new Error('No speech was recognized. Please speak clearly and try again.');
+  const result: any = new String(transcript);
+  result.transcript = transcript;
+  result.model = data.model || 'gemini-3-flash-preview';
   return result;
 }
 
