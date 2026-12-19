@@ -726,6 +726,8 @@ export default function App() {
         ocrText: string;
         summary: string;
         dataUrl?: string;
+        mimeType?: string;
+        sizeBytes?: number;
       }
     ) => {
       const now = new Date().toISOString();
