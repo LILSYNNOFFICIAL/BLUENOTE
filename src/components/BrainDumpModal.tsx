@@ -41,6 +41,8 @@ interface BrainDumpModalProps {
       ocrText: string;
       summary: string;
       dataUrl?: string;
+      mimeType?: string;
+      sizeBytes?: number;
     }
   ) => void;
 }
@@ -56,6 +58,8 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
   const [rawInput, setRawInput] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [captureMessage, setCaptureMessage] = useState('');
+  const [captureError, setCaptureError] = useState('');
   const [extractedItems, setExtractedItems] = useState<BrainDumpExtractedItem[]>([]);
   const [ocrPreview, setOcrPreview] = useState<{
     filename: string;
@@ -66,6 +70,7 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
@@ -79,44 +84,75 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
         mediaRecorderRef.current.stop();
       }
       setIsRecording(false);
+      setCaptureMessage('Recording stopped. Transcribing your audio…');
       return;
     }
 
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
-        audioChunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
-        recorder.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(audioChunksRef.current, {
-            type: recorder.mimeType || 'audio/webm',
+    setCaptureError('');
+    setCaptureMessage('');
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setCaptureError('Microphone recording is not available in this browser or context. Open BlueNote over HTTPS and try a supported browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        setIsRecording(false);
+        setIsProcessing(false);
+        setCaptureError('The microphone recording failed. Please check microphone access and try again.');
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        setIsRecording(false);
+        if (!blob.size) {
+          setCaptureError('No audio was captured. Please try recording again.');
+          setCaptureMessage('');
+          return;
+        }
+        setIsProcessing(true);
+        setCaptureMessage('Transcribing your recording…');
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Could not read the recorded audio.'));
+            reader.readAsDataURL(blob);
           });
-          setIsProcessing(true);
-          const reader = new FileReader();
-          reader.onloadend = async () => {
-            try {
-              const dataUrl = reader.result as string;
-              const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-              const transcript = await transcribeAudioWithGemini(base64, blob.type || 'audio/webm');
-              if (transcript) {
-                setRawInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-              }
-            } finally {
-              setIsProcessing(false);
-            }
-          };
-          reader.readAsDataURL(blob);
-        };
-        mediaRecorderRef.current = recorder;
-        recorder.start();
-        setIsRecording(true);
-        return;
-      } catch {
-        // Microphone access unavailable in preview environment
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          const result = await transcribeAudioWithGemini(base64, blob.type || 'audio/webm');
+          const transcript = result.transcript.trim();
+          if (!transcript) throw new Error('No speech was recognized. Please try again.');
+          setRawInput((previous) => (previous ? `${previous} ${transcript}` : transcript));
+          setCaptureMessage('Dictation transcribed. Review the text before organizing it.');
+          setCaptureError('');
+        } catch (error) {
+          setCaptureMessage('');
+          setCaptureError(error instanceof Error ? error.message : 'Dictation failed. Please try again.');
+        } finally {
+          setIsProcessing(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setCaptureMessage('Microphone is active. Speak now, then press Stop.');
+    } catch (error) {
+      setIsRecording(false);
+      const name = error instanceof DOMException ? error.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCaptureError('Microphone permission was denied. Allow microphone access for BlueNote in your browser or device settings, then try again.');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCaptureError('No microphone was found. Connect or enable a microphone and try again.');
+      } else {
+        setCaptureError(error instanceof Error ? error.message : 'BlueNote could not start the microphone. Check permissions and try again.');
       }
     }
   };
@@ -134,27 +170,47 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    setIsProcessing(true);
+    setCaptureError('');
+    setCaptureMessage('');
+    if (!file.type.startsWith('image/')) {
+      setCaptureError('Please choose an image for OCR. Camera capture and image uploads are supported.');
+      return;
+    }
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : undefined;
-      try {
-        const res = await performOCRAndExtract(file.name, rawInput, dataUrl, workspace);
-        setOcrPreview({
-          filename: file.name,
-          category: res.documentCategory,
-          ocrText: res.ocrText,
-          summary: res.summary,
-          dataUrl,
-        });
-        setExtractedItems(res.extractedItems);
-      } finally {
-        setIsProcessing(false);
+    setIsProcessing(true);
+    setCaptureMessage(`Imported "${file.name}". Extracting text…`);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('BlueNote could not read this image. Please choose it again.'));
+        reader.readAsDataURL(file);
+      });
+      const result = await performOCRAndExtract(file.name, rawInput, dataUrl, workspace);
+      if (!result.ocrText.trim()) {
+        throw new Error('No readable text was found. Try a clearer, well-lit photo or retake the picture.');
       }
-    };
-    reader.readAsDataURL(file);
+      setOcrPreview({
+        filename: file.name,
+        category: result.documentCategory,
+        ocrText: result.ocrText,
+        summary: result.summary,
+        dataUrl,
+        mimeType: file.type,
+        sizeBytes: file.size,
+      });
+      setExtractedItems(result.extractedItems);
+      setCaptureMessage(`Image imported successfully. Extracted ${result.ocrText.trim().split(/\\s+/).length} words. Review the text below before saving.`);
+    } catch (error) {
+      setOcrPreview(null);
+      setExtractedItems([]);
+      setCaptureMessage('');
+      setCaptureError(error instanceof Error ? error.message : 'OCR could not read this image. Please try another photo.');
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const updateItemField = <K extends keyof BrainDumpExtractedItem>(
@@ -169,6 +225,7 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
 
   const handleSaveSelected = () => {
     const selected = extractedItems.filter((i) => i.selected);
+    if (!selected.length && !ocrPreview) return;
     onCommitItems(selected, ocrPreview || undefined);
     setRawInput('');
     setExtractedItems([]);
@@ -269,6 +326,8 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
                 </button>
               </div>
 
+              {captureMessage && activeTab === 'brain-dump' && <div role="status" aria-live="polite" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">{captureMessage}</div>}
+              {captureError && activeTab === 'brain-dump' && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">{captureError}</div>}
               <textarea
                 value={rawInput}
                 onChange={(e) => setRawInput(e.target.value)}
@@ -311,13 +370,8 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
           ) : (
             <div className="space-y-4">
               <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl p-6 text-center bg-slate-50/60 dark:bg-slate-800/40">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,.pdf,.txt,.md,.csv"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
+                <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
+                <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" onChange={handleFileUpload} className="hidden" />
                 <Upload className="w-8 h-8 text-blue-600 mx-auto mb-2" />
                 <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
                   Upload Photo, Handwritten Note, Business Card, Whiteboard, or Receipt
@@ -326,16 +380,18 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
                   BlueNote AI extracts handwritten & printed text, tasks, contacts, dates, and shopping lists.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors"
-                  >
-                    Choose Image or Document
+                  <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={isProcessing} className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition-colors">
+                    <Camera className="w-4 h-4" /> Open Camera
+                  </button>
+                  <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isProcessing} className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-blue-200 dark:border-slate-600 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors">
+                    <Upload className="w-4 h-4" /> Choose Image
                   </button>
                 </div>
               </div>
 
+              {isProcessing && activeTab === 'ocr-scanner' && <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200"><Loader2 className="h-4 w-4 animate-spin" /> Importing and reading image…</div>}
+              {captureMessage && activeTab === 'ocr-scanner' && <div role="status" aria-live="polite" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">{captureMessage}</div>}
+              {captureError && activeTab === 'ocr-scanner' && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">{captureError}</div>}
               {ocrPreview && (
                 <div className="p-4 rounded-xl bg-blue-50/60 dark:bg-slate-800 border border-blue-100 dark:border-slate-700 space-y-2">
                   <div className="flex items-center justify-between">
@@ -344,6 +400,7 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
                     </span>
                     <span className="text-xs text-slate-500">{ocrPreview.filename}</span>
                   </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-[11px] text-slate-500">Check the extracted text. Retake or choose another image if anything is missing.</span><button type="button" onClick={() => cameraInputRef.current?.click()} className="text-xs font-semibold text-blue-600 hover:underline">Retake photo</button></div>
                   <textarea
                     value={ocrPreview.ocrText}
                     onChange={(e) => setOcrPreview({ ...ocrPreview, ocrText: e.target.value })}
@@ -479,14 +536,14 @@ export const BrainDumpModal: React.FC<BrainDumpModalProps> = ({
             >
               Cancel
             </button>
-            {extractedItems.length > 0 && (
+            {(extractedItems.length > 0 || ocrPreview) && (
               <button
                 type="button"
                 onClick={handleSaveSelected}
                 className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors"
               >
                 <Check className="w-4 h-4" />
-                Save {extractedItems.filter((i) => i.selected).length} Items to BlueNote
+                {ocrPreview ? `Save OCR Document${extractedItems.length ? ` + ${extractedItems.filter((i) => i.selected).length} Items` : ''} to Files` : `Save ${extractedItems.filter((i) => i.selected).length} Items to BlueNote`}
               </button>
             )}
           </div>
