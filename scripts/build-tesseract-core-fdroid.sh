@@ -24,14 +24,27 @@ test -f "$LIBTIFF_SCRIPT"
 test -f "$GIFLIB_SCRIPT"
 test -f "$TESSERACT_SCRIPT"
 
-if [ -n "$(git -C "$CORE_DIR" status --porcelain)" ]; then
-  echo "Tesseract.js-core worktree is not clean; refusing to overwrite local changes." >&2
-  git -C "$CORE_DIR" status --short >&2
-  exit 1
-fi
 actual_core_commit="$(git -C "$CORE_DIR" rev-parse HEAD)"
 if [ "$actual_core_commit" != "$EXPECTED_CORE_COMMIT" ]; then
   echo "Unexpected Tesseract.js-core source revision: $actual_core_commit" >&2
+  exit 1
+fi
+
+# F-Droid's scanner removes binary WASM assets and may rewrite tracked files
+# inside source submodules before invoking the build recipe. Restore only
+# tracked content at the already-verified pinned revisions. Do not clean
+# untracked files: they remain visible to the integrity check below.
+git -C "$CORE_DIR" reset --hard "$EXPECTED_CORE_COMMIT"
+git -C "$CORE_DIR" submodule foreach --recursive 'git reset --hard HEAD'
+
+restored_core_commit="$(git -C "$CORE_DIR" rev-parse HEAD)"
+if [ "$restored_core_commit" != "$EXPECTED_CORE_COMMIT" ]; then
+  echo "Tesseract.js-core revision changed during scanner cleanup: $restored_core_commit" >&2
+  exit 1
+fi
+if [ -n "$(git -C "$CORE_DIR" status --porcelain)" ]; then
+  echo "Tesseract.js-core source tree remains dirty after restoring tracked scanner changes." >&2
+  git -C "$CORE_DIR" status --short >&2
   exit 1
 fi
 
