@@ -46,6 +46,10 @@ public class MainActivity extends Activity {
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> filePathCallback;
+    private static final int WEBVIEW_PERMISSION_REQUEST_CODE = 1002;
+    private PermissionRequest pendingWebViewPermissionRequest;
+    private String[] pendingAndroidPermissions;
+    private String[] pendingWebViewResources;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -104,64 +108,35 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request.getUrl();
-                String scheme = uri.getScheme();
-                if ("https".equalsIgnoreCase(scheme)
-                        && APP_ASSET_ORIGIN.equalsIgnoreCase(uri.getHost())) {
-                    return false;
-                }
-                if ("file".equals(scheme)) {
-                    // Bundled files must be served through WebViewAssetLoader, not file://.
-                    return true;
-                }
-                if (uri.getHost() != null) {
-                    String host = uri.getHost().toLowerCase();
-                    if (host.equals("localhost")
-                            || host.equals("127.0.0.1")
-                            || host.equals("ai-studio-applet-webapp-d45ee.firebaseapp.com")
-                            || host.equals("ai-studio-applet-webapp-d45ee.web.app")
-                            || host.equals("google.com")
-                            || host.endsWith(".google.com")
-                            || host.equals("googleapis.com")
-                            || host.endsWith(".googleapis.com")
-                            || host.equals("lilsynnofficial.github.io")
-                            || host.endsWith(".lilsynnofficial.github.io")) {
-                        return false;
-                    }
-                }
-                try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                    startActivity(intent);
-                } catch (Exception ignored) {
-                }
-                return true;
+                return handleNavigation(request.getUrl());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                // The legacy callback is required for WebView versions before API 24.
+                return handleNavigation(Uri.parse(url));
             }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                Uri origin = request.getOrigin();
-                String scheme = origin != null ? origin.getScheme() : null;
-                String host = origin != null ? origin.getHost() : null;
-                boolean trustedLocalOrigin = "https".equalsIgnoreCase(scheme)
-                        && APP_ASSET_ORIGIN.equalsIgnoreCase(host);
-                boolean trustedWebOrigin = "lilsynnofficial.github.io".equalsIgnoreCase(host);
-                if (!trustedLocalOrigin && !trustedWebOrigin) {
-                    request.deny();
-                    return;
+                runOnUiThread(() -> handleWebViewPermissionRequest(request));
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebViewPermissionRequest == request) {
+                    clearPendingWebViewPermissionRequest();
                 }
-                runOnUiThread(() -> request.grant(request.getResources()));
             }
 
             @Override
             public void onGeolocationPermissionsShowPrompt(
                     String origin, GeolocationPermissions.Callback callback) {
-                Uri uri = Uri.parse(origin);
-                boolean trusted = ("https".equalsIgnoreCase(uri.getScheme())
-                        && APP_ASSET_ORIGIN.equalsIgnoreCase(uri.getHost()))
-                        || "lilsynnofficial.github.io".equalsIgnoreCase(uri.getHost());
-                callback.invoke(origin, trusted, false);
+                // BlueNote does not currently require browser geolocation.
+                callback.invoke(origin, false, false);
             }
 
             @Override
@@ -170,6 +145,14 @@ public class MainActivity extends Activity {
                     ValueCallback<Uri[]> filePathCallback,
                     FileChooserParams fileChooserParams
             ) {
+                if (filePathCallback == null || fileChooserParams == null) {
+                    return false;
+                }
+                Uri currentUri = webView.getUrl() == null ? null : Uri.parse(webView.getUrl());
+                if (!isTrustedAppOrigin(currentUri)) {
+                    filePathCallback.onReceiveValue(null);
+                    return true;
+                }
                 if (MainActivity.this.filePathCallback != null) {
                     MainActivity.this.filePathCallback.onReceiveValue(null);
                 }
@@ -179,7 +162,8 @@ public class MainActivity extends Activity {
                     startActivityForResult(intent, FILE_CHOOSER_RESULT_CODE);
                 } catch (Exception e) {
                     MainActivity.this.filePathCallback = null;
-                    return false;
+                    filePathCallback.onReceiveValue(null);
+                    return true;
                 }
                 return true;
             }
@@ -190,6 +174,89 @@ public class MainActivity extends Activity {
             checkForPlaystoreUpdate();
         } else {
             webView.restoreState(savedInstanceState);
+        }
+    }
+
+    private boolean handleNavigation(Uri uri) {
+        if (isTrustedAppOrigin(uri)) return false;
+        // Never navigate the privileged app WebView to arbitrary remote content.
+        // External destinations are opened by the user's browser instead.
+        openExternalUrl(uri);
+        return true;
+    }
+
+    private void handleWebViewPermissionRequest(PermissionRequest request) {
+        if (request == null || !isTrustedAppOrigin(request.getOrigin())) {
+            if (request != null) request.deny();
+            return;
+        }
+
+        java.util.ArrayList<String> resources = new java.util.ArrayList<>();
+        java.util.ArrayList<String> androidPermissions = new java.util.ArrayList<>();
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                resources.add(resource);
+                if (!androidPermissions.contains(android.Manifest.permission.RECORD_AUDIO)) {
+                    androidPermissions.add(android.Manifest.permission.RECORD_AUDIO);
+                }
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                resources.add(resource);
+                if (!androidPermissions.contains(android.Manifest.permission.CAMERA)) {
+                    androidPermissions.add(android.Manifest.permission.CAMERA);
+                }
+            }
+        }
+        if (resources.isEmpty()) {
+            request.deny();
+            return;
+        }
+
+        if (pendingWebViewPermissionRequest != null) {
+            pendingWebViewPermissionRequest.deny();
+            clearPendingWebViewPermissionRequest();
+        }
+
+        java.util.ArrayList<String> missingPermissions = new java.util.ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            for (String permission : androidPermissions) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    missingPermissions.add(permission);
+                }
+            }
+        }
+
+        if (missingPermissions.isEmpty()) {
+            request.grant(resources.toArray(new String[0]));
+            return;
+        }
+
+        pendingWebViewPermissionRequest = request;
+        pendingAndroidPermissions = missingPermissions.toArray(new String[0]);
+        pendingWebViewResources = resources.toArray(new String[0]);
+        requestPermissions(pendingAndroidPermissions, WEBVIEW_PERMISSION_REQUEST_CODE);
+    }
+
+    private void clearPendingWebViewPermissionRequest() {
+        pendingWebViewPermissionRequest = null;
+        pendingAndroidPermissions = null;
+        pendingWebViewResources = null;
+    }
+
+    private boolean isTrustedAppOrigin(Uri uri) {
+        return uri != null
+                && "https".equalsIgnoreCase(uri.getScheme())
+                && APP_ASSET_ORIGIN.equalsIgnoreCase(uri.getHost())
+                && (uri.getPort() == -1 || uri.getPort() == 443)
+                && uri.getUserInfo() == null;
+    }
+
+    private void openExternalUrl(Uri uri) {
+        if (uri == null || uri.getScheme() == null) return;
+        String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if (!"https".equals(scheme) && !"mailto".equals(scheme) && !"tel".equals(scheme)) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (Exception ignored) {
         }
     }
 
@@ -284,8 +351,35 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pendingWebViewPermissionRequest != null) {
+            pendingWebViewPermissionRequest.deny();
+            clearPendingWebViewPermissionRequest();
+        }
         updateExecutor.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != WEBVIEW_PERMISSION_REQUEST_CODE) return;
+
+        PermissionRequest request = pendingWebViewPermissionRequest;
+        String[] resources = pendingWebViewResources;
+        boolean granted = request != null && resources != null
+                && grantResults.length == permissions.length && grantResults.length > 0;
+        if (granted) {
+            for (int result : grantResults) {
+                if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    granted = false;
+                    break;
+                }
+            }
+        }
+        clearPendingWebViewPermissionRequest();
+        if (request == null) return;
+        if (granted) request.grant(resources);
+        else request.deny();
     }
 
     @Override
